@@ -9,8 +9,9 @@ Everything runs client-side, so it hosts on GitHub Pages with no backend.
 ## Features
 
 - 3D board with orbit, top and bottom (solder side) views
-- About 35 low-poly parts: ESP32 variants, Arduino Nano, Pi Pico, TCA9548A,
-  level shifters, shift registers, sensors, passives, connectors
+- About 80 low-poly parts: ESP32 variants, Arduino Nano, Pi Pico, TCA9548A,
+  level shifters, shift registers, sensors, passives, connectors, and displays
+  (Cheap Yellow Display boards, ESP32-S3 panels, TFT, OLED, LCD, e-paper modules)
 - Parts, jumper wires and solder bridges on either side of the board
 - Parts can be drawn see-through or hidden, one by one or all at once (`X`)
 - Dupont jumper cables through the air, F-F, M-F or M-M

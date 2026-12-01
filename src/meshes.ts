@@ -150,14 +150,15 @@ function buildModule(g: THREE.Group, def: PartDef, res: Resolved) {
   const stand = 2.5; // plastic header spacer
   const pcb = 1.2;
   const top = stand + pcb;
-  box(g, w, pcb, d, toppedMaterials(M(def.color), moduleTexture(def, res)), cx, stand + pcb / 2, cz);
+  if (res.round) cyl(g, w / 2, pcb, M(def.color), cx, stand + pcb / 2, cz, 'y', 40);
+  else box(g, w, pcb, d, toppedMaterials(M(def.color), moduleTexture(def, res)), cx, stand + pcb / 2, cz);
   instanced(g, P - 0.1, stand, P - 0.1, M(BLACK), res.pins.map((p) => [p.x * P, stand / 2, p.y * P]));
   legs(g, res, top + 0.35, M(GOLD, true), 0.64);
   for (const dc of res.decor ?? def.decor) {
     const x = x0 + dc.u * w;
     const z = y0 + dc.v * d;
     if (dc.shape === 'box') box(g, dc.w, dc.h, dc.d, M(dc.color, dc.metal), x, top + dc.h / 2, z);
-    else cyl(g, dc.w / 2, dc.h, M(dc.color, dc.metal), x, top + dc.h / 2, z, 'y', 12);
+    else cyl(g, dc.w / 2, dc.h, M(dc.color, dc.metal), x, top + dc.h / 2, z, 'y', dc.w > 12 ? 40 : 12);
   }
 }
 

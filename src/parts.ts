@@ -22,6 +22,8 @@ export interface Resolved {
   internal: number[][];
   /** Decorations that depend on the instance's props; replaces the definition's list. */
   decor?: Decor[];
+  /** Round PCB (modules only): a disc as wide as the body instead of a rectangle. */
+  round?: boolean;
 }
 
 export interface Decor {
@@ -353,6 +355,220 @@ const ws2812Ring: PartDef = {
   },
 };
 
+// ── Displays ────────────────────────────────────────────────────────────
+const ESP_DISPLAYS = 'ESP32 display boards';
+const DISPLAYS = 'Display modules';
+
+interface PanelOpts {
+  id: string;
+  name: string;
+  category: string;
+  /** PCB size in mm: w along x, h along y. */
+  w: number;
+  h: number;
+  color: number;
+  /** Pin names along each edge, centred on it. An empty name leaves a gap between connectors. */
+  top?: string[];
+  bottom?: string[];
+  left?: string[];
+  right?: string[];
+  /** Largest glass size in mm; it never covers an edge that has pins. For round, the diameter. */
+  glass?: [number, number];
+  /** Colour of the lit area. */
+  lit?: number;
+  /** Round PCB and round glass. */
+  round?: boolean;
+  extra?: Decor[];
+}
+
+/**
+ * Display seen from the front: a PCB with the screen on top and its connections as pin rows
+ * along the edges. On boards whose real connectors are JST sockets on the back, the pins
+ * stand in for those sockets so they can be wired.
+ */
+function panel(o: PanelOpts): PartDef {
+  const C = Math.floor((o.w - 3) / P);
+  const R = Math.floor((o.h - 3) / P);
+  const x0 = -(o.w - C * P) / 2;
+  const y0 = -(o.h - R * P) / 2;
+  const along = (names: string[] | undefined, n: number) => {
+    const start = Math.round((n + 1 - (names?.length ?? 0)) / 2);
+    return (names ?? []).map((name, i) => ({ name, i: start + i })).filter((e) => e.name);
+  };
+  const pins: Pin[] = [
+    ...along(o.top, C).map((e) => ({ name: e.name, x: e.i, y: 0, lx: 0, ly: 1 })),
+    ...along(o.bottom, C).map((e) => ({ name: e.name, x: e.i, y: R, lx: 0, ly: -1 })),
+    ...along(o.left, R).map((e) => ({ name: e.name, x: 0, y: e.i, lx: 1, ly: 0 })),
+    ...along(o.right, R).map((e) => ({ name: e.name, x: C, y: e.i, lx: -1, ly: 0 })),
+  ];
+  // The same signal brought out on two connectors is one net inside the board.
+  const byName = new Map<string, number[]>();
+  pins.forEach((p, i) => byName.set(p.name, [...(byName.get(p.name) ?? []), i]));
+  const internal = [...byName.values()].filter((g) => g.length > 1);
+
+  const margin = (names?: string[]) => (names?.length ? 4.4 : 1.2);
+  const mt = margin(o.top);
+  const mb = margin(o.bottom);
+  const ml = margin(o.left);
+  const mr = margin(o.right);
+  const gw = Math.min(o.glass?.[0] ?? Infinity, o.w - ml - mr);
+  const gh = Math.min(o.glass?.[1] ?? Infinity, o.h - mt - mb);
+  const u = (ml + (o.w - ml - mr) / 2) / o.w;
+  const v = (mt + (o.h - mt - mb) / 2) / o.h;
+  const lit = o.lit ?? 0x16243a;
+  const decor: Decor[] = o.round
+    ? [
+        { shape: 'cyl', u: 0.5, v: 0.5, w: gw, d: gw, h: 1.6, color: 0x0a0b0d },
+        { shape: 'cyl', u: 0.5, v: 0.5, w: gw - 3, d: gw - 3, h: 1.7, color: lit },
+      ]
+    : [
+        { shape: 'box', u, v, w: gw, d: gh, h: 1.6, color: 0x0a0b0d },
+        { shape: 'box', u, v, w: gw - 3, d: gh - 3, h: 1.7, color: lit },
+      ];
+  decor.push(...(o.extra ?? []));
+  const res: Resolved = { pins, body: { x0, y0, x1: x0 + o.w, y1: y0 + o.h }, internal, round: o.round };
+  return { id: o.id, name: o.name, category: o.category, prefix: 'DS', shape: 'module', color: o.color, decor, props: [], resolve: () => res };
+}
+
+const YELLOW_PCB = 0xd6b20c;
+/** "Cheap Yellow Display": ESP32-WROOM board behind a resistive-touch TFT, with P1, P3 and CN1 sockets. */
+const cyd = (id: string, name: string, w: number, h: number, glass: [number, number]): PartDef =>
+  panel({
+    id,
+    name,
+    category: ESP_DISPLAYS,
+    w,
+    h,
+    color: YELLOW_PCB,
+    glass,
+    left: ['VIN', 'TX', 'RX', 'GND'],
+    right: ['GND', 'IO35', 'IO22', 'IO21', '', 'GND', 'IO22', 'IO27', '3V3'],
+  });
+
+/** Larger ESP32-S3 boards with a parallel RGB panel. */
+const s3Panel = (id: string, name: string, w: number, h: number): PartDef =>
+  panel({
+    id,
+    name,
+    category: ESP_DISPLAYS,
+    w,
+    h,
+    color: 0x16171b,
+    left: ['5V', 'TX', 'RX', 'GND'],
+    right: ['GND', '3V3', 'IO17', 'IO18', '', 'IO19', 'IO11', 'IO12', 'IO13'],
+  });
+
+const TFT_SPI = ['VCC', 'GND', 'CS', 'RESET', 'DC', 'MOSI', 'SCK', 'LED', 'MISO'];
+const TFT_TOUCH = ['T_CLK', 'T_CS', 'T_DIN', 'T_DO', 'T_IRQ'];
+/** Red SPI TFT module with the 14-pin header on a short edge. */
+const tft = (id: string, name: string, w: number, h: number): PartDef =>
+  panel({ id, name, category: DISPLAYS, w, h, color: 0xb3261e, left: [...TFT_SPI, ...TFT_TOUCH] });
+
+const DISPLAY_PARTS: PartDef[] = [
+  // ESP32 boards with a display
+  cyd('cyd-2432s024', 'CYD 2.4″ ESP32-2432S024', 72, 43, [58, 42]),
+  cyd('cyd-2432s028', 'CYD 2.8″ ESP32-2432S028R', 86, 50, [69, 49]),
+  cyd('cyd-2432s032', 'CYD 3.2″ ESP32-2432S032', 93.7, 55, [77, 54]),
+  cyd('cyd-3248s035', 'CYD 3.5″ ESP32-3248S035', 101.5, 55, [85, 54]),
+  s3Panel('esp32-s3-4827s043', 'ESP32-S3 4.3″ ESP32-4827S043', 106, 68),
+  s3Panel('esp32-s3-8048s050', 'ESP32-S3 5.0″ ESP32-8048S050', 121, 76),
+  s3Panel('esp32-s3-8048s070', 'ESP32-S3 7.0″ ESP32-8048S070', 165, 100),
+  panel({
+    id: 'esp32-s3-4848s040',
+    name: 'ESP32-S3 4.0″ square ESP32-4848S040',
+    category: ESP_DISPLAYS,
+    w: 86,
+    h: 86,
+    color: 0x16171b,
+    glass: [78, 78],
+    bottom: ['5V', 'GND', 'TX', 'RX', '', 'IO1', 'IO2', 'GND', '3V3'],
+  }),
+  panel({
+    id: 'esp32-s3-round-21',
+    name: 'ESP32-S3 2.1″ round touch',
+    category: ESP_DISPLAYS,
+    w: 73,
+    h: 73,
+    color: 0x16171b,
+    round: true,
+    glass: [58, 58],
+    bottom: ['5V', 'GND', '3V3', 'TX', 'RX', 'SDA', 'SCL', 'IO0'],
+  }),
+  panel({
+    id: 'esp32-c3-round-128',
+    name: 'ESP32-C3 1.28″ round ESP32-2424S012',
+    category: ESP_DISPLAYS,
+    w: 40,
+    h: 40,
+    color: 0x16171b,
+    round: true,
+    glass: [34, 34],
+    bottom: ['3V3', 'GND', 'TX', 'RX'],
+  }),
+  dual({
+    id: 'lilygo-t-display',
+    name: 'LilyGO T-Display ESP32 1.14″',
+    category: ESP_DISPLAYS,
+    left: ['GND', 'GND', '21', '22', '17', '2', '15', '13', '12', 'GND', 'GND', '3V3'],
+    right: ['3V3', '36', '37', '38', '39', '32', '33', '25', '26', '27', 'GND', '5V'],
+    rowSpan: 9,
+    color: 0x16171b,
+    top: 11,
+    bottom: 12,
+    decor: [
+      { shape: 'box', u: 0.5, v: 0.45, w: 15, d: 30, h: 1.6, color: 0x0a0b0d },
+      { shape: 'box', u: 0.5, v: 0.45, w: 13, d: 24, h: 1.7, color: 0x16243a },
+      { shape: 'box', u: 0.5, v: 0.95, w: 9, d: 7, h: 3.2, color: SILVER, metal: true },
+    ],
+  }),
+
+  // Displays on their own
+  tft('tft-24-ili9341', 'TFT 2.4″ ILI9341 SPI + touch', 77, 42.5),
+  tft('tft-28-ili9341', 'TFT 2.8″ ILI9341 SPI + touch', 86, 50),
+  tft('tft-32-ili9341', 'TFT 3.2″ ILI9341 SPI + touch', 89, 55),
+  tft('tft-35-ili9488', 'TFT 3.5″ ILI9488 SPI + touch', 98, 56),
+  panel({ id: 'tft-18-st7735', name: 'TFT 1.8″ ST7735 SPI', category: DISPLAYS, w: 57, h: 35, color: 0xb3261e, left: ['LED', 'SCK', 'SDA', 'A0', 'RESET', 'CS', 'GND', 'VCC'] }),
+  panel({ id: 'tft-096-st7735', name: 'TFT 0.96″ ST7735 IPS', category: DISPLAYS, w: 30, h: 24, color: 0x1f5fc4, left: ['GND', 'VCC', 'SCL', 'SDA', 'RES', 'DC', 'CS', 'BLK'] }),
+  panel({ id: 'tft-13-st7789', name: 'TFT 1.3″ ST7789 IPS', category: DISPLAYS, w: 28, h: 39, color: 0x1f5fc4, top: ['GND', 'VCC', 'SCL', 'SDA', 'RES', 'DC', 'BLK'] }),
+  panel({ id: 'tft-154-st7789', name: 'TFT 1.54″ ST7789 IPS', category: DISPLAYS, w: 31, h: 44, color: 0x1f5fc4, top: ['GND', 'VCC', 'SCL', 'SDA', 'RES', 'DC', 'BLK'] }),
+  panel({ id: 'tft-20-st7789', name: 'TFT 2.0″ ST7789 IPS', category: DISPLAYS, w: 35, h: 60, color: 0x1f5fc4, top: ['GND', 'VCC', 'SCL', 'SDA', 'RES', 'DC', 'CS', 'BLK'] }),
+  panel({ id: 'tft-128-gc9a01', name: 'Round TFT 1.28″ GC9A01', category: DISPLAYS, w: 38, h: 46, color: 0x1f5fc4, glass: [36, 36], bottom: ['RST', 'CS', 'DC', 'SDA', 'SCL', 'GND', 'VCC'] }),
+  panel({ id: 'tft-21-round', name: 'Round TFT 2.1″ ST7701 (bare panel)', category: DISPLAYS, w: 60, h: 60, color: 0x16171b, round: true, glass: [56, 56], bottom: ['VCC', 'GND', 'SCL', 'SDA', 'CS', 'RST', 'BLK'] }),
+  panel({ id: 'oled-13-sh1106', name: 'OLED 1.3″ SH1106 (I²C)', category: DISPLAYS, w: 35.5, h: 33.5, color: 0x1f5fc4, lit: 0x05070a, top: ['GND', 'VCC', 'SCL', 'SDA'] }),
+  panel({ id: 'oled-091-ssd1306', name: 'OLED 0.91″ SSD1306 128×32 (I²C)', category: DISPLAYS, w: 38, h: 12, color: 0x1f5fc4, lit: 0x05070a, left: ['GND', 'VCC', 'SCL', 'SDA'] }),
+  panel({ id: 'oled-242-ssd1309', name: 'OLED 2.42″ SSD1309 (SPI)', category: DISPLAYS, w: 71, h: 48, color: 0x1f5fc4, lit: 0x05070a, top: ['GND', 'VCC', 'SCK', 'SDA', 'RES', 'DC', 'CS'] }),
+  panel({ id: 'lcd-1602-i2c', name: 'LCD 1602 with I²C backpack', category: DISPLAYS, w: 80, h: 36, color: 0x1e6b3a, lit: 0x2a54c9, glass: [71, 24], left: ['GND', 'VCC', 'SDA', 'SCL'] }),
+  panel({ id: 'lcd-2004-i2c', name: 'LCD 2004 with I²C backpack', category: DISPLAYS, w: 98, h: 60, color: 0x1e6b3a, lit: 0x2a54c9, glass: [87, 42], left: ['GND', 'VCC', 'SDA', 'SCL'] }),
+  panel({
+    id: 'lcd-1602',
+    name: 'LCD 1602 (16-pin parallel)',
+    category: DISPLAYS,
+    w: 80,
+    h: 36,
+    color: 0x1e6b3a,
+    lit: 0x2a54c9,
+    glass: [71, 24],
+    top: ['VSS', 'VDD', 'V0', 'RS', 'RW', 'E', 'D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'A', 'K'],
+  }),
+  panel({ id: 'lcd-nokia-5110', name: 'Nokia 5110 LCD', category: DISPLAYS, w: 45, h: 45, color: 0xb3261e, lit: 0x8fa58a, glass: [40, 34], bottom: ['RST', 'CE', 'DC', 'DIN', 'CLK', 'VCC', 'BL', 'GND'] }),
+  panel({ id: 'epaper-154', name: 'E-paper 1.54″ (SPI)', category: DISPLAYS, w: 48, h: 33, color: 0x1f5fc4, lit: 0xd9d9d2, left: ['VCC', 'GND', 'DIN', 'CLK', 'CS', 'DC', 'RST', 'BUSY'] }),
+  panel({ id: 'epaper-29', name: 'E-paper 2.9″ (SPI)', category: DISPLAYS, w: 89.5, h: 38, color: 0x1f5fc4, lit: 0xd9d9d2, left: ['VCC', 'GND', 'DIN', 'CLK', 'CS', 'DC', 'RST', 'BUSY'] }),
+  panel({ id: 'nextion-35', name: 'Nextion 3.5″ HMI (UART)', category: DISPLAYS, w: 101, h: 56, color: 0x16171b, left: ['5V', 'TX', 'RX', 'GND'] }),
+  panel({ id: 'tm1637-4digit', name: 'TM1637 4-digit 7-segment', category: DISPLAYS, w: 42, h: 24, color: 0x1f5fc4, lit: 0x3a0d0d, left: ['CLK', 'DIO', 'VCC', 'GND'] }),
+  panel({
+    id: 'max7219-matrix',
+    name: 'MAX7219 8×8 LED matrix',
+    category: DISPLAYS,
+    w: 32,
+    h: 50,
+    color: 0x1f5fc4,
+    lit: 0x3a0d0d,
+    glass: [32, 32],
+    top: ['VCC', 'GND', 'DIN', 'CS', 'CLK'],
+    bottom: ['VCC', 'GND', 'DOUT', 'CS', 'CLK'],
+  }),
+];
+
 const I2C_MUX_LEFT = ['VIN', 'GND', 'SDA', 'SCL', 'RST', 'A0', 'A1', 'A2', 'SD0', 'SC0', 'SD1', 'SC1'];
 const I2C_MUX_RIGHT = ['SC7', 'SD7', 'SC6', 'SD6', 'SC5', 'SD5', 'SC4', 'SD4', 'SC3', 'SD3', 'SC2', 'SD2'];
 
@@ -649,6 +865,9 @@ export const PARTS: PartDef[] = [
     ['DQ', 1, 0],
     ['VDD', 2, 0],
   ]),
+
+  // ── Displays ──────────────────────────────────────────────────────────
+  ...DISPLAY_PARTS,
 
   // ── WS2812 LEDs ───────────────────────────────────────────────────────
   ws2812Strip,
