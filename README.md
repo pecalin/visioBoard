@@ -1,5 +1,7 @@
 # VisioBoard
 
+**Open the app: https://pecalin.github.io/visioBoard/**
+
 Plan perfboard prototypes in 3D, in the browser. Place dev boards, sensors, ICs
 and passives on a 2.54 mm prototyping board, join them with jumper wires and
 solder bridges, and trace which pins are connected.
